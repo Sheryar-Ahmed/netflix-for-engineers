@@ -1,0 +1,20 @@
+# Prometheus — the metrics database. It PULLS (scrapes) metrics on an interval.
+# Here it scrapes the OTel Collector's :8889 endpoint, where all our app metrics land.
+
+global:
+  scrape_interval: 5s      # fast scrape so the demo feels live on camera
+  evaluation_interval: 5s  # how often alert rules are checked
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # All application metrics arrive here via the collector.
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8889"]
+
+  # Prometheus scraping itself (nice to show self-monitoring).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

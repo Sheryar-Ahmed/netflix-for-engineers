@@ -1,0 +1,51 @@
+# OpenTelemetry Collector — the single front door for telemetry.
+# Every service sends OTLP here (traces + metrics). The collector fans them out:
+#   traces  -> Tempo
+#   metrics -> a Prometheus scrape endpoint that Prometheus pulls from
+#
+# Why a collector instead of each app talking to Tempo/Prometheus directly?
+#   - one place to batch, retry, add/scrub attributes, and switch backends
+#   - apps only need to know ONE endpoint (this), not your whole backend
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # batch = send telemetry in groups instead of one-by-one (huge efficiency win)
+  batch:
+    timeout: 2s
+
+exporters:
+  # Traces -> Tempo (OTLP gRPC, in-cluster so TLS off)
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  # Metrics -> exposed on :8889 for Prometheus to scrape.
+  # resource_to_telemetry_conversion turns resource attributes (service.name, etc.)
+  # into Prometheus labels so you can group by service in Grafana.
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  # Prints a one-line summary of what's flowing — handy on camera to prove data moves.
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo, debug]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus, debug]

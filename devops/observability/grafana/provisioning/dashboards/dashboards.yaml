@@ -1,0 +1,13 @@
+# Tells Grafana to load any dashboard JSON it finds in /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: "session"
+    orgId: 1
+    folder: "Observability"
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

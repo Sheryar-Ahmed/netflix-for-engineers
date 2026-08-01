@@ -1,0 +1,65 @@
+// Grafana Alloy — the log collector (the modern replacement for Promtail).
+// It tails every container's stdout straight from the Docker socket, parses our
+// JSON logs, pulls out `trace_id` as structured metadata, and ships to Loki.
+//
+// This is why you DON'T need a logging SDK in the apps: the app just prints JSON,
+// the collector agent does the rest. Very close to how real clusters do it.
+
+// 1. Discover running containers from the Docker socket.
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+// 2. Turn the ugly "/gateway" container name into a clean `container` label.
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 3. Tail the logs of those containers.
+loki.source.docker "default" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  labels     = { job = "docker" }
+  forward_to = [loki.process.parse.receiver]
+}
+
+// 4. Parse each JSON line: promote level+service to LABELS (cheap to filter on),
+//    and attach trace_id as STRUCTURED METADATA (this powers the trace<->log jump).
+loki.process "parse" {
+  forward_to = [loki.write.default.receiver]
+
+  stage.json {
+    expressions = {
+      trace_id = "trace_id",
+      level    = "level",
+      service  = "service",
+      message  = "message",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level   = "",
+      service = "",
+    }
+  }
+
+  stage.structured_metadata {
+    values = {
+      trace_id = "",
+    }
+  }
+}
+
+// 5. Push to Loki.
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

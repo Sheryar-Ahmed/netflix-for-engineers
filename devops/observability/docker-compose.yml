@@ -1,0 +1,144 @@
+# Session 16 — Observability: Logs, Metrics & Traces
+# One command (`make up` / `docker compose up`) brings up:
+#   3 app services  +  OTel Collector  +  Tempo  +  Prometheus  +  Loki  +  Alloy  +  Grafana
+#
+# Open Grafana at http://localhost:3000  (anonymous admin — no login needed).
+
+name: session-16-observability
+
+# Shared OpenTelemetry settings for the app services — everything ships to the collector.
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+  OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"
+  OTEL_TRACES_EXPORTER: "otlp"
+  OTEL_METRICS_EXPORTER: "otlp"
+  OTEL_LOGS_EXPORTER: "none"           # logs go via stdout -> Alloy -> Loki, not OTLP
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"  # push metrics every 5s so the demo feels live
+
+services:
+  # ---------------------------------------------------------------- application services
+  gateway:
+    build: ./services/gateway
+    container_name: gateway
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: gateway
+      ORDERS_URL: "http://orders:8081"
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - orders
+      - otel-collector
+
+  orders:
+    build: ./services/orders
+    container_name: orders
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: orders
+      PAYMENTS_URL: "http://payments:8082"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - payments
+      - otel-collector
+
+  payments:
+    build: ./services/payments
+    container_name: payments
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: payments
+      PORT: "8082"
+      # Overridable from the shell for the live alert demo:
+      #   FAIL_RATE=0.6 docker compose up -d payments
+      FAIL_RATE: "${FAIL_RATE:-0.12}"
+      SLOW_RATE: "${SLOW_RATE:-0.10}"
+    ports:
+      - "8082:8082"
+    depends_on:
+      - otel-collector
+
+  # ---------------------------------------------------------------- telemetry pipeline
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    container_name: otel-collector
+    command: ["--config=/etc/otel/collector.yaml"]
+    volumes:
+      - ./otel/collector.yaml:/etc/otel/collector.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8889:8889"   # Prometheus scrape endpoint (metrics out)
+    depends_on:
+      - tempo
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: tempo
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "3200:3200"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+
+  alloy:
+    image: grafana/alloy:v1.4.2
+    container_name: alloy
+    command:
+      - "run"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "/etc/alloy/config.alloy"
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "12345:12345"
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ADMIN_PASSWORD: "admin"
+      GF_FEATURE_TOGGLES_ENABLE: "traceToMetrics"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
+volumes:
+  tempo-data:
+  loki-data:

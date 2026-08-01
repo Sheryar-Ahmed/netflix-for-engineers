@@ -1,0 +1,50 @@
+# Auto-provisions all three datasources on Grafana startup, already wired for
+# cross-navigation. The magic settings:
+#   - Tempo.tracesToLogsV2  -> "Logs for this span" button on any trace
+#   - Loki.derivedFields    -> trace_id in a log line becomes a clickable link to the trace
+# Together they give you the full round trip: metric -> trace -> log -> back to trace.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      # From a trace/span, jump to the matching logs in Loki.
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+      # Build the service graph from Prometheus metrics.
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      # Any trace_id found in a log line becomes a link straight to the trace in Tempo.
+      # We parse it from the JSON body with a regex (robust — no dependency on labels /
+      # structured metadata). Empty trace_ids won't match, so non-traced lines get no link.
+      derivedFields:
+        - name: TraceID
+          matcherType: regex
+          matcherRegex: '"trace_id":"(\w+)"'
+          datasourceUid: tempo
+          url: "$${__value.raw}"
+          urlDisplayLabel: "View trace"
